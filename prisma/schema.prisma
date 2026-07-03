@@ -1,0 +1,687 @@
+// backend/prisma/schema.prisma
+// Full Blendify data model — PostgreSQL 15
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum UserRole {
+  USER
+  MODERATOR
+  ADMIN
+}
+
+enum FollowStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum AudienceType {
+  PUBLIC
+  FOLLOWERS
+  CLOSE_FRIENDS
+  PRIVATE
+}
+
+enum PostType {
+  IMAGE
+  VIDEO
+  CAROUSEL
+  REEL
+  TEXT
+}
+
+enum StoryMediaType {
+  IMAGE
+  VIDEO
+}
+
+enum ChatType {
+  DM
+  GROUP
+}
+
+enum ChatMemberRole {
+  MEMBER
+  ADMIN
+  OWNER
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  SNAP
+  STORY_REPLY
+  POST_SHARE
+  SYSTEM
+}
+
+enum SnapStatus {
+  SENT
+  DELIVERED
+  OPENED
+  EXPIRED
+}
+
+enum SnapMediaType {
+  IMAGE
+  VIDEO
+}
+
+enum NotificationType {
+  FOLLOW_REQUEST
+  FOLLOW_ACCEPTED
+  POST_LIKE
+  POST_COMMENT
+  COMMENT_LIKE
+  COMMENT_REPLY
+  STORY_VIEW
+  STORY_REACTION
+  SNAP_RECEIVED
+  SNAP_SCREENSHOT
+  MENTION
+  TAG
+  CALL_MISSED
+  SYSTEM
+}
+
+enum CallType {
+  VOICE
+  VIDEO
+}
+
+enum CallStatus {
+  INITIATED
+  RINGING
+  ANSWERED
+  ENDED
+  MISSED
+  DECLINED
+}
+
+enum MediaStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum Platform {
+  IOS
+  ANDROID
+  WEB
+}
+
+// =============================================================================
+// USER & AUTH MODELS
+// =============================================================================
+
+model User {
+  id               String    @id @default(uuid())
+  phone            String    @unique
+  phoneHash        String    @unique // SHA-256(phone + pepper) for contact matching
+  username         String    @unique
+  displayName      String
+  bio              String?   @db.VarChar(160)
+  avatarKey        String?   // S3 object key
+  role             UserRole  @default(USER)
+  isPrivate        Boolean   @default(false)
+  isVerified       Boolean   @default(false)
+  isActive         Boolean   @default(true)
+  followersCount   Int       @default(0)
+  followingCount   Int       @default(0)
+  postsCount       Int       @default(0)
+  lastSeenAt       DateTime?
+  deletedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  // Relations
+  refreshTokens    RefreshToken[]
+  deviceTokens     DeviceToken[]
+
+  // Social graph
+  following        Follow[]       @relation("Follower")
+  followers        Follow[]       @relation("Followee")
+  blockedUsers     Block[]        @relation("Blocker")
+  blockedBy        Block[]        @relation("Blocked")
+  closeFriends     CloseFriend[]  @relation("CFOwner")
+  closeFriendOf    CloseFriend[]  @relation("CFTarget")
+
+  // Content
+  posts            Post[]
+  stories          Story[]
+  highlights       Highlight[]
+  savedPosts       PostSave[]
+  postLikes        PostLike[]
+  commentLikes     CommentLike[]
+  comments         Comment[]
+
+  // Messaging
+  chatMemberships  ChatMember[]
+  sentMessages     Message[]       @relation("MessageSender")
+
+  // Snaps
+  sentSnaps        Snap[]          @relation("SnapSender")
+  receivedSnaps    Snap[]          @relation("SnapRecipient")
+  snapStreaksA     SnapStreak[]    @relation("StreakUser1")
+  snapStreaksB     SnapStreak[]    @relation("StreakUser2")
+
+  // Notifications
+  notifications    Notification[]  @relation("NotifRecipient")
+  triggeredNotifs  Notification[]  @relation("NotifActor")
+
+  // Calls
+  initiatedCalls   Call[]          @relation("CallCaller")
+  receivedCalls    Call[]          @relation("CallCallee")
+
+  // Media
+  mediaUploads     MediaUpload[]
+
+  // Story views
+  storyViews       StoryView[]
+
+  // Message reads
+  messageReads     MessageRead[]
+
+  @@index([phone])
+  @@index([phoneHash])
+  @@index([username])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  token     String    @unique // opaque random token
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+model DeviceToken {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique // FCM registration token
+  platform  Platform
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+// =============================================================================
+// SOCIAL GRAPH MODELS
+// =============================================================================
+
+model Follow {
+  id          String       @id @default(uuid())
+  followerId  String
+  followeeId  String
+  status      FollowStatus @default(ACCEPTED)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  follower    User         @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followee    User         @relation("Followee", fields: [followeeId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followeeId])
+  @@index([followerId])
+  @@index([followeeId])
+  @@index([status])
+  @@map("follows")
+}
+
+model Block {
+  id        String   @id @default(uuid())
+  blockerId String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  blocker   User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked   User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@unique([blockerId, blockedId])
+  @@index([blockerId])
+  @@index([blockedId])
+  @@map("blocks")
+}
+
+model CloseFriend {
+  id        String   @id @default(uuid())
+  ownerId   String
+  friendId  String
+  createdAt DateTime @default(now())
+
+  owner     User     @relation("CFOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  friend    User     @relation("CFTarget", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@unique([ownerId, friendId])
+  @@index([ownerId])
+  @@map("close_friends")
+}
+
+// =============================================================================
+// POSTS & CONTENT MODELS
+// =============================================================================
+
+model Post {
+  id             String       @id @default(uuid())
+  authorId       String
+  type           PostType
+  caption        String?      @db.VarChar(2200)
+  audience       AudienceType @default(PUBLIC)
+  mediaKeys      String[]     // S3 object keys (array for carousel)
+  likesCount     Int          @default(0)
+  commentsCount  Int          @default(0)
+  savesCount     Int          @default(0)
+  viewsCount     Int          @default(0)
+  duration       Int?         // seconds, for VIDEO/REEL
+  thumbnailKey   String?      // S3 key for video thumbnail
+  isArchived     Boolean      @default(false)
+  deletedAt      DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  author         User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  likes          PostLike[]
+  saves          PostSave[]
+  comments       Comment[]
+  hashtags       PostHashtag[]
+
+  @@index([authorId])
+  @@index([deletedAt])
+  @@index([createdAt])
+  @@index([audience])
+  @@map("posts")
+}
+
+model PostLike {
+  id        String   @id @default(uuid())
+  postId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([postId])
+  @@index([userId])
+  @@map("post_likes")
+}
+
+model PostSave {
+  id        String   @id @default(uuid())
+  postId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([postId])
+  @@index([userId])
+  @@map("post_saves")
+}
+
+model Comment {
+  id          String        @id @default(uuid())
+  postId      String
+  authorId    String
+  parentId    String?       // null = top-level, set = reply
+  content     String        @db.VarChar(1000)
+  likesCount  Int           @default(0)
+  deletedAt   DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  post        Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author      User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent      Comment?      @relation("CommentReplies", fields: [parentId], references: [id])
+  replies     Comment[]     @relation("CommentReplies")
+  likes       CommentLike[]
+
+  @@index([postId])
+  @@index([authorId])
+  @@index([parentId])
+  @@index([deletedAt])
+  @@map("comments")
+}
+
+model CommentLike {
+  id        String   @id @default(uuid())
+  commentId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, userId])
+  @@index([commentId])
+  @@map("comment_likes")
+}
+
+model Hashtag {
+  id         String        @id @default(uuid())
+  tag        String        @unique // stored lowercase, no #
+  postsCount Int           @default(0)
+  createdAt  DateTime      @default(now())
+
+  posts      PostHashtag[]
+
+  @@index([tag])
+  @@map("hashtags")
+}
+
+model PostHashtag {
+  postId    String
+  hashtagId String
+
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  hashtag   Hashtag  @relation(fields: [hashtagId], references: [id], onDelete: Cascade)
+
+  @@id([postId, hashtagId])
+  @@index([hashtagId])
+  @@map("post_hashtags")
+}
+
+// =============================================================================
+// STORIES MODELS
+// =============================================================================
+
+model Story {
+  id          String          @id @default(uuid())
+  authorId    String
+  mediaKey    String          // S3 object key
+  mediaType   StoryMediaType
+  audience    AudienceType    @default(FOLLOWERS)
+  duration    Int             @default(5)   // seconds for video
+  viewCount   Int             @default(0)
+  expiresAt   DateTime        // 24h after creation
+  deletedAt   DateTime?
+  createdAt   DateTime        @default(now())
+
+  author          User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  views           StoryView[]
+  highlightStories HighlightStory[]
+
+  @@index([authorId])
+  @@index([expiresAt])
+  @@index([deletedAt])
+  @@map("stories")
+}
+
+model StoryView {
+  id        String   @id @default(uuid())
+  storyId   String
+  viewerId  String
+  viewedAt  DateTime @default(now())
+
+  story     Story    @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  viewer    User     @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@unique([storyId, viewerId])
+  @@index([storyId])
+  @@index([viewerId])
+  @@map("story_views")
+}
+
+model Highlight {
+  id          String           @id @default(uuid())
+  authorId    String
+  title       String           @db.VarChar(15)
+  coverKey    String?          // S3 object key for cover image
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  author      User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  stories     HighlightStory[]
+
+  @@index([authorId])
+  @@map("highlights")
+}
+
+model HighlightStory {
+  highlightId String
+  storyId     String
+  addedAt     DateTime  @default(now())
+
+  highlight   Highlight @relation(fields: [highlightId], references: [id], onDelete: Cascade)
+  story       Story     @relation(fields: [storyId], references: [id], onDelete: Cascade)
+
+  @@id([highlightId, storyId])
+  @@index([highlightId])
+  @@map("highlight_stories")
+}
+
+// =============================================================================
+// MESSAGING MODELS
+// =============================================================================
+
+model Chat {
+  id          String       @id @default(uuid())
+  type        ChatType
+  name        String?      @db.VarChar(100)
+  avatarKey   String?
+  createdById String
+  deletedAt   DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  members     ChatMember[]
+  messages    Message[]
+
+  @@index([createdById])
+  @@index([deletedAt])
+  @@map("chats")
+}
+
+model ChatMember {
+  id          String         @id @default(uuid())
+  chatId      String
+  userId      String
+  role        ChatMemberRole @default(MEMBER)
+  mutedUntil  DateTime?
+  joinedAt    DateTime       @default(now())
+  leftAt      DateTime?
+
+  chat        Chat           @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, userId])
+  @@index([chatId])
+  @@index([userId])
+  @@map("chat_members")
+}
+
+model Message {
+  id          String      @id @default(uuid())
+  chatId      String
+  senderId    String
+  content     String?     @db.VarChar(4096)
+  type        MessageType @default(TEXT)
+  mediaUrl    String?     // CloudFront URL for media messages
+  replyToId   String?     // self-reference for threaded replies
+  deliveredAt DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  chat        Chat        @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sender      User        @relation("MessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo     Message?    @relation("MessageReplies", fields: [replyToId], references: [id])
+  replies     Message[]   @relation("MessageReplies")
+  readBy      MessageRead[]
+
+  @@index([chatId])
+  @@index([senderId])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@map("messages")
+}
+
+model MessageRead {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  readAt    DateTime @default(now())
+
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([messageId])
+  @@index([userId])
+  @@map("message_reads")
+}
+
+// =============================================================================
+// SNAPS MODELS
+// =============================================================================
+
+model Snap {
+  id           String        @id @default(uuid())
+  senderId     String
+  recipientId  String
+  mediaKey     String        // S3 object key
+  mediaType    SnapMediaType
+  status       SnapStatus    @default(SENT)
+  chatId       String?       // if sent within a chat context
+  duration     Int           @default(10) // view duration in seconds
+  openedAt     DateTime?
+  screenshotAt DateTime?
+  expiresAt    DateTime      // after opened + duration, or 24h if unopened
+  deletedAt    DateTime?
+  createdAt    DateTime      @default(now())
+
+  sender       User          @relation("SnapSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient    User          @relation("SnapRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([senderId])
+  @@index([recipientId])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("snaps")
+}
+
+model SnapStreak {
+  id          String   @id @default(uuid())
+  user1Id     String
+  user2Id     String
+  count       Int      @default(1)
+  lastSnapAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user1       User     @relation("StreakUser1", fields: [user1Id], references: [id], onDelete: Cascade)
+  user2       User     @relation("StreakUser2", fields: [user2Id], references: [id], onDelete: Cascade)
+
+  @@unique([user1Id, user2Id])
+  @@index([user1Id])
+  @@index([user2Id])
+  @@map("snap_streaks")
+}
+
+// =============================================================================
+// NOTIFICATIONS MODEL
+// =============================================================================
+
+model Notification {
+  id          String           @id @default(uuid())
+  userId      String           // recipient
+  type        NotificationType
+  actorId     String?          // who triggered it
+  entityId    String?          // e.g. postId, storyId, snapId
+  entityType  String?          // "post" | "story" | "snap" | "user"
+  message     String?          // human-readable fallback
+  isRead      Boolean          @default(false)
+  deletedAt   DateTime?
+  createdAt   DateTime         @default(now())
+
+  user        User             @relation("NotifRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor       User?            @relation("NotifActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([actorId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@index([deletedAt])
+  @@map("notifications")
+}
+
+// =============================================================================
+// CALLS MODEL
+// =============================================================================
+
+model Call {
+  id           String     @id @default(uuid())
+  callerId     String
+  calleeId     String
+  type         CallType
+  status       CallStatus @default(INITIATED)
+  startedAt    DateTime   @default(now())
+  answeredAt   DateTime?
+  endedAt      DateTime?
+  durationSecs Int?
+  createdAt    DateTime   @default(now())
+
+  caller       User       @relation("CallCaller", fields: [callerId], references: [id], onDelete: Cascade)
+  callee       User       @relation("CallCallee", fields: [calleeId], references: [id], onDelete: Cascade)
+
+  @@index([callerId])
+  @@index([calleeId])
+  @@index([createdAt])
+  @@map("calls")
+}
+
+// =============================================================================
+// MEDIA MODEL
+// =============================================================================
+
+model MediaUpload {
+  id           String      @id @default(uuid())
+  userId       String
+  s3Key        String      @unique
+  bucket       String
+  status       MediaStatus @default(PENDING)
+  mimeType     String
+  sizeBytes    Int?
+  processedKey String?     // S3 key after MediaConvert processing
+  cdnUrl       String?     // CloudFront URL after processing
+  metadata     Json?       // width, height, duration, etc.
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  user         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([s3Key])
+  @@index([status])
+  @@map("media_uploads")
+}
